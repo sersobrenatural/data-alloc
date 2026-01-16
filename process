@@ -1,0 +1,482 @@
+
+ALEN / ALBA ALLOCATION – FULL EXPLANATION AND REQUIRED DATA
+===========================================================
+
+You can paste this into a .txt file; the structure is kept simple on purpose.
+
+
+1. OBJECTIVE OF THE ALLOCATION
+
+The allocation process takes all measured plant streams and splits them between the two fields:
+
+- Alen
+- Alba
+
+It must satisfy, for each field f (Alen or Alba), a full mass and energy balance:
+
+  Inlet_energy_f  ≈  Shrinkage_f + Flares_f + Fuel_f + Sales_gas_f + LNG_f + LPG_f
+
+Every shared stream (fuel, flares, sales gas, liquids) is first computed for the TOTAL plant, then split between Alen and Alba. For any shared stream:
+
+  Alen_share + Alba_share = Plant_total  (up to rounding)
+
+Once Alen’s share is known, Alba always gets the **remainder**:
+
+  Alba_share = Plant_total − Alen_share
+
+
+2. DATA REQUIRED
+
+To run the allocation you need four main categories of data.
+
+2.1 Composition and physical properties
+
+From the component composition sheet:
+
+- Mole fraction for each component:
+  N2, CO2, Methane (C1), Ethane (C2), Propane (C3), i‑Butane, n‑Butane, i‑Pentane, n‑Pentane, neo‑Pentane, C6+.
+- For each key stream, you have a column of mole fractions that add up to 1.0:
+  - Alen inlet gas
+  - Alba inlet gas
+  - Condensates
+  - Flash gas
+  - AMPCO gas
+  - EGLNG feed gas
+  - Etc.
+
+From the component properties table:
+
+- For each component:
+  - btu/Ft3       → gas heating value per standard cubic foot
+  - mmbtu/gal    → energy content per liquid gallon
+  - ft3/gal, gal/ft3
+  - gal/mmcf, bbl/mmcf
+
+Together these allow you to:
+
+- Compute the GCV (BTU/SCF) of any gas mixture from its mole fractions.
+- Convert gas shrinkage of each component into:
+  - Liquid barrels (BBL)
+  - Gas‑equivalent volume (MMSCF)
+  - Energy (MMBTU)
+
+
+2.2 Recovery and commercial factors
+
+From the Factors sheet you need:
+
+- Recovery Factor Methane
+- Recovery Factor Ethane
+- Recovery Factor Propane
+- Recovery Factor i‑Butane
+- Recovery Factor n‑Butane
+- Recovery Factor i‑Pentane
+- Recovery Factor n‑Pentane
+- Recovery Factor Neo‑Pentane
+- Recovery Factor C6+
+
+Example: Recovery Factor Propane = 0.9449 means 94.49% of propane entering the plant is recovered as liquids (LPG/condensate/etc.) and 5.51% remains in the gas phase.
+
+You also need:
+
+- Propane Sonagas Reduce Pct
+- Butane Sonagas Reduce Pct
+- Iso‑Butane Split
+- Normal‑Butane Split
+- Condensate Shrinkage Factor
+- BBLS to MSCF global conversion factor
+- Estimated Thermal Efficiency (for LNG)
+- GHV (representative LNG or gas heating value)
+- ALBA LNG Override (optional value to override calculated LNG)
+
+These factors control:
+
+- How much of each component is removed from gas and ends up in liquids.
+- How much of LPG is commercially credited vs physically produced.
+- How LNG energy and volume are calculated for Alba.
+
+
+2.3 Daily plant measurements
+
+Per day you need:
+
+Field inlets:
+- Alen inlet gas:
+  - Rate [MMSCFD]
+  - MMBTU
+  - GCV [BTU/SCF]
+  - Component analysis (mole fractions)
+- Alba inlet gas:
+  - Same set of values (MMSCFD, MMBTU, GCV, composition)
+
+Measured plant streams:
+
+- Gas:
+  - Fuel gas to each consumer (plant fuel headers, turbines, EG Power plant, etc.)
+    - Total gross volume [MMSCF]
+  - Flares:
+    - HP flare, LP flare, overhead flare, propane flare, butane flare
+    - Total gross volume [MMSCF]
+  - Gas sales:
+    - Gas to EGLNG
+    - AMPCO gas sales
+    - Any other gas exports
+    - Volumes and header GCVs
+
+- Liquids:
+  - Primary condensate and secondary condensate
+  - Propane, butane, LPG (if split explicitly)
+  - LNG production (especially for Alba, on the LNG summary sheet)
+  - Each as BBL/d or equivalent, plus (if available) GCV or energy content
+
+GCVs at headers:
+
+- GCV for each field’s gas at each important header:
+  - Fuel gas headers
+  - Flare headers
+  - EGLNG feed header
+  - AMPCO header
+
+Configuration / routing flags:
+
+- For each stream you need to know:
+  - Is it 100% Alba? (e.g., EG Power Plant Fuel Gas)
+  - Is it 100% Alen?
+  - Is it shared (Alen+Alba)?
+
+
+2.4 Validation data
+
+From the Validation sheet you must check:
+
+- All recovery factors are present and numeric.
+- All compositions for key streams sum to 1.0000.
+- All key allocation lines have:
+  - A rate (MMSCF or BBL/d)
+  - A GCV where required
+
+These checks ensure you only run allocation on “good” days/data.
+
+
+3. CALCULATION STEPS
+
+Below is the allocation process step‑by‑step.
+
+3.1 Step 1 – Inlet mixture properties and energy
+
+For each field f (Alen, Alba):
+
+1) Use composition and component GCVs to compute mixture GCV:
+
+   GCV_f = Σ_i( mole_frac_i_f × btu/ft3_i )
+
+2) Compute inlet energy:
+
+   Inlet_MMBTU_f = Inlet_MMSCF_f × GCV_f / 1,000
+
+3) Compute per‑component inlet volumes:
+
+   n_i_inlet_f = Inlet_MMSCF_f × mole_frac_i_f
+
+
+3.2 Step 2 – Apply recovery factors → shrinkage and liquids
+
+For each component i and field f:
+
+1) Component recovered to liquids:
+
+   Recovered_i_f = RecoveryFactor_i × n_i_inlet_f
+
+2) Component remaining in gas:
+
+   Gas_remaining_i_f = n_i_inlet_f − Recovered_i_f
+
+3) Shrinkage energy per field:
+
+   Shrinkage_MMBTU_f = Σ_i( Recovered_i_f × btu/ft3_i / 1,000 )
+
+4) Liquid barrels per field:
+
+   Use gal/mmcf and mmbtu/gal + liquid compositions to convert Recovered_i_f into:
+   - BBL of condensate and LPG per field
+   - Gas‑equivalent MMSCF of shrinkage
+
+This gives the “Plant Liquid Allocation” and shrinkage numbers for Alen and Alba.
+
+
+3.3 Step 3 – Subtract flares (LAUF)
+
+For each flare stream:
+
+1) Total flare energy:
+
+   Flare_MMBTU_stream = Flare_MMSCF_stream × GCV_stream / 1,000
+
+2) Split flare between Alen and Alba by residue energy feeding that header (see 3.4). For now denote:
+
+   Flare_MMBTU_Alen_stream
+   Flare_MMBTU_Alba_stream
+
+3) Sum:
+
+   Flare_MMBTU_Alen = Σ_stream Flare_MMBTU_Alen_stream
+   Flare_MMBTU_Alba = Σ_stream Flare_MMBTU_Alba_stream
+
+
+3.4 Step 4 – Compute residue gas per field
+
+For each field f:
+
+1) Residue gas energy:
+
+   Residue_MMBTU_f = Inlet_MMBTU_f − Shrinkage_MMBTU_f − Flare_MMBTU_f
+
+2) Residue gas GCV_f (from remaining composition), then:
+
+   Residue_MMSCF_f = Residue_MMBTU_f ÷ (Residue_GCV_f / 1,000)
+
+These residue energies are the basis for splitting shared fuel and sales gas streams.
+
+
+3.5 Step 5 – Allocate fuel gas streams
+
+Consider one fuel stream S, with:
+
+- Measured total volume: Total_MMSCF_S
+- Mixed GCV at the header: GCV_S
+
+First check if S is dedicated or shared:
+
+1) Dedicated fuel stream
+
+If S is 100% Alba (e.g., EG Power Plant Fuel Gas) then:
+
+  Alba_MMSCF_S = Total_MMSCF_S
+  Alen_MMSCF_S = 0
+
+2) Shared fuel stream
+
+If S is fed by both Alen and Alba residue gas:
+
+- Compute residue energy from each field that can feed S:
+
+  Residue_to_S_MMBTU_Alen
+  Residue_to_S_MMBTU_Alba
+
+- Energy fractions:
+
+  f_Alen_S = Residue_to_S_MMBTU_Alen /
+             (Residue_to_S_MMBTU_Alen + Residue_to_S_MMBTU_Alba)
+
+  f_Alba_S = 1 − f_Alen_S
+
+- Total stream energy:
+
+  Stream_MMBTU_S = Total_MMSCF_S × GCV_S / 1,000
+
+- Allocate energy:
+
+  Alen_MMBTU_S = f_Alen_S × Stream_MMBTU_S
+  Alba_MMBTU_S = f_Alba_S × Stream_MMBTU_S
+
+- Convert back to MMSCF using **field‑specific GCV** at that header:
+
+  Alen_MMSCF_S = Alen_MMBTU_S ÷ (GCV_Alen_at_S / 1,000)
+  Alba_MMSCF_S = Alba_MMBTU_S ÷ (GCV_Alba_at_S / 1,000)
+
+In practice the workbook often fixes Alen_MMSCF_S from the energy split and then sets:
+
+  Alba_MMSCF_S = Total_MMSCF_S − Alen_MMSCF_S
+
+This is the “remaining to Alba” rule for fuel gas.
+
+
+3.6 Step 6 – Allocate gas sales streams
+
+For sales streams (e.g., Gas to EGLNG, AMPCO gas), the logic is the same as fuel.
+
+Example: Gas to EGLNG
+
+- Given:
+  - Total EGLNG feed volume: EGLNG_total_MMSCF
+  - EGLNG header GCV: GCV_EGLNG
+  - Residue energy from each field to EGLNG header:
+
+    Residue_to_EGLNG_MMBTU_Alen
+    Residue_to_EGLNG_MMBTU_Alba
+
+1) Compute EGLNG total energy:
+
+   EGLNG_total_MMBTU = EGLNG_total_MMSCF × GCV_EGLNG / 1,000
+
+2) Energy shares:
+
+   f_Alen_EGLNG = Residue_to_EGLNG_MMBTU_Alen /
+                  (Residue_to_EGLNG_MMBTU_Alen + Residue_to_EGLNG_MMBTU_Alba)
+
+   f_Alba_EGLNG = 1 − f_Alen_EGLNG
+
+3) Allocate energy:
+
+   Alen_EGLNG_MMBTU = f_Alen_EGLNG × EGLNG_total_MMBTU
+   Alba_EGLNG_MMBTU = f_Alba_EGLNG × EGLNG_total_MMBTU
+
+4) Convert to MMSCF using field‑specific EGLNG GCVs:
+
+   Alen_EGLNG_MMSCF = Alen_EGLNG_MMBTU ÷ (GCV_Alen_EGLNG / 1,000)
+
+   Alba_EGLNG_MMSCF = EGLNG_total_MMSCF − Alen_EGLNG_MMSCF
+
+This gives direct volumes used in the Summary sheet. Again, Alba gets the total minus Alen.
+
+
+3.7 Step 7 – LNG allocation (Alba)
+
+LNG is treated mostly as an Alba product.
+
+1) Start from Alba residue energy to LNG:
+
+   Residue_to_LNG_MMBTU_Alba
+
+2) Apply thermal efficiency:
+
+   LNG_MMBTU_Alba_calc =
+       Residue_to_LNG_MMBTU_Alba × (Estimated_Thermal_Efficiency / 100)
+
+3) Convert to MMSCF using GHV or LNG GCV:
+
+   LNG_MMSCF_Alba_calc = LNG_MMBTU_Alba_calc ÷ (GHV / 1,000)
+
+4) Apply ALBA LNG Override if required; that can force LNG_MMSCF_Alba to an agreed commercial value.
+
+There is no Alen LNG product in this workbook because Alen is treated as third‑party gas that receives tolling/profit share, not LNG equity.
+
+
+3.8 Step 8 – Liquids allocation and Sonagas compensation
+
+1) For each liquid (condensate, propane, butane, etc.) you already have per‑field “physical” allocation from shrinkage:
+
+   Physical_L_f (BBLs or MMSCF)
+
+2) Apply Sonagas reductions (for LPG) and any condensate shrinkage:
+
+   Credited_propane_f =
+       Physical_propane_f × (1 − Propane_Sonagas_Reduce_Pct)
+
+   Similarly for butane and condensate (if shrinkage factor &gt; 0).
+
+3) The difference between physical and credited becomes “compensation” lines:
+
+   Propane_compensated_to_Alen
+   Propane_compensated_to_Alba
+   etc.
+
+These are set so that:
+
+   Propane_compensated_to_Alba = − Propane_compensated_to_Alen
+
+Once again, **whatever is not given to Alen is left for Alba**, and vice versa.
+
+4) Convert these compensation volumes into gas equivalents using the BBLS to MSCF factor or component properties so total energy balance is preserved.
+
+
+3.9 Step 9 – Gas and liquid compensation between Alen and Alba
+
+On the LNG/compensation sheet you have:
+
+- Gas compensated to Alen
+- Gas compensated to Alba
+- Propane/butane/condensate compensated to Alen/Alba
+
+These are small adjustments introduced to:
+
+- Correct cross‑field overhead flows
+- Reconcile physical vs commercial allocations after reductions and overrides
+
+They are always constructed so that total plant mass/energy is unchanged:
+
+  Gas_compensated_to_Alen + Gas_compensated_to_Alba = 0
+
+For each gas or liquid product, you choose one side (often Alen) based on the correction you want; the other side is just the negative of that amount (the remainder).
+
+
+3.10 Step 10 – Final summary
+
+Finally, the Summary sheets present:
+
+- Total plant inlet and outlet volumes/energies.
+- Alen’s share.
+- Alba’s share.
+
+On every line:
+
+  Total = Alen + Alba  (within rounding error)
+
+So in implementation:
+
+- You usually calculate **Alen’s share** explicitly (because Alen is the third‑party gas).
+- Then you set **Alba’s share** as:
+
+  Alba_stream = Total_stream − Alen_stream
+
+for:
+
+- Fuel streams
+- Flare streams
+- Sales gas streams (EGLNG, AMPCO, etc.)
+- Liquids (condensate, propane, butane, LPG)
+- Any compensation lines
+
+
+4. PRACTICAL SUMMARY – WHAT DATA AND WHAT TO COMPUTE
+
+Summary of minimum data you must have per day to run the full allocation:
+
+1) For Alen and Alba inlet gas:
+   - Inlet MMSCF
+   - GCV
+   - Component mole fractions
+
+2) For physical plant streams:
+   - Fuel gas volumes and GCVs at all major headers
+   - Flare volumes and GCVs
+   - Gas to EGLNG and AMPCO volumes and GCVs
+   - Liquid products (condensates, propane, butane, LPG) volumes
+   - LNG production (at least for Alba: MMBTU, MMSCF equivalent)
+
+3) For compositions:
+   - Mole fractions for inlet gas and major outlet streams
+   - Liquid phase compositions for condensates and LPG (for detailed recovery)
+
+4) For factors:
+   - Recovery factors per component
+   - Sonagas reduction percentages
+   - Iso/n‑butane split
+   - Condensate shrinkage factor (if used)
+   - BBLS to MSCF factor
+   - Thermal efficiency, GHV, LNG override (if used)
+
+5) For validation:
+   - Checks that compositions sum to 100%
+   - Rates and GCVs are present for all key streams
+
+Once these are available, the calculation flow is:
+
+- Build inlet energies and components
+- Apply recovery factors → shrinkage and liquids
+- Subtract flares → residue gas per field
+- Allocate fuel and sales gas by residue energy share; convert back to volume using field GCV
+- Compute LNG for Alba
+- Allocate LPG and condensate using shrinkage and factors; apply compensation
+- Apply gas and liquid compensation adjustments
+- Set all Alba volumes as:
+
+  Alba_stream = Total_stream − Alen_stream
+
+for every shared stream and product, ensuring:
+
+- Plant total balances
+- Field‑level energy balances
+- Commercial rules are honoured
+
+This is the complete allocation process and the data required, with the key idea that once you correctly calculate Alen’s share, **all remaining allocation automatically belongs to Alba** for each stream.
