@@ -1,0 +1,418 @@
+
+# Goal
+
+Build a **data‑driven agent** that **learns from historical allocation data** (e.g., Alen/Alba splits, gas/liquid products, flares, LNG, etc.) and **predicts future allocation** for new operating conditions or forecasts.
+
+The agent should:
+
+* Take as input: expected **inlet rates**, **compositions**, and **facility settings** for a given day (or month).
+
+* Output: **predicted allocated volumes/energies** per field and stream (e.g., Gas to EGLNG, EG Power Plant Fuel Gas, LNG, condensate, propane, butane, etc.) plus confidence estimates.
+
+* Expose a simple **API and conversational interface** (chat agent) so engineers can ask _“If Alen inlet is X and Alba inlet is Y, what is the expected allocation?”_ and receive both numbers and explanations.
+
+---
+
+## Phase 1 – Problem framing & scope
+
+1. **Define prediction targets**
+   * Decide what the model will predict first:
+     * Field‑level shares (e.g., *Alen vs Alba allocation fraction* for each shared stream).
+     * Or direct volumes/energies per field and stream (e.g., *Alen Gas to EGLNG MMSCF*).
+   * Start with **fractions** (0–1 per field per stream) because:
+     * They’re bounded and easier to constrain (sum to 1).
+     * You can always convert to volume using forecasted total stream volume and GCV.
+
+2. **Granularity**
+   * Choose **time resolution** (daily is typical, maybe monthly for early POC).
+   * Define which **streams** are in scope for V1:
+     * Shared gas: Gas to EGLNG, fuel gas to common headers, shared flares.
+     * Liquids: total liquids, condensate, LPG products.
+   * Each training row will be one **time step (day)** with **multiple target variables**.
+
+3. **Success metrics**
+   * Prediction quality:
+     * **MAPE / RMSE** for:
+       * Allocation fraction per stream and field.
+       * Allocated MMSCF/BBL per stream and field.
+   * Physical correctness:
+     * Field fractions per stream sum to 1 (or total measured).
+     * No negative volumes or energies.
+   * Business usefulness:
+     * Can the model support **forecast allocation** and **scenario analysis** (what‑if)?
+
+4. **Constraints and assumptions**
+   * The physics‑based Excel/EC allocation is the **ground truth**.
+   * The agent is **advisory at first** – run in parallel with current process.
+   * Accept that new operating regimes (new wells, big plant changes) may require **re‑training**.
+
+---
+
+## Phase 2 – Data discovery & access
+
+5. **Inventory data sources**
+   * **Historical allocation outputs** (labels):
+     * Allocation Excel workbooks / EC exports similar to the one you shared:
+       * Per day: inlet gas, compositions, flares, fuel, sales, plant liquids, LNG, summary tables.
+     * Energy Components (EC) or equivalent allocation DB tables if available.
+   * **Drivers / features**:
+     * Inlet rates and compositions per field.
+     * Facility status:
+       * Trains or compressors online/offline.
+       * Key valve/route configurations.
+     * Operating conditions:
+       * Pressures, temperatures, recovery factors, GHV/GCV overrides.
+     * Maintenance / outages / abnormal events flags.
+     * Any higher‑level forecasts from planning (if you’ll predict into the future).
+   * **Metadata**:
+     * Calendar (month, weekday/weekend, season).
+     * Known configuration changes (e.g., new well onstream, plant debottleneck).
+
+6. **Secure access**
+   * Work with data owners (Allocation, Production, IT) to:
+     * Get **read access** to EC tables / allocation folders (SharePoint, EC).
+     * Understand **data retention** and **update latency**.
+     * Clarify **PII / confidentiality** rules – model only uses operational data.
+
+7. **Define unified data model**
+   * Design a **star schema / wide table** for modeling:
+     * **Key**: (date, stream, field) or (date, field) for field‑level models.
+     * **Features**: volumes, energies, compositional stats, plant state flags.
+     * **Targets**: allocation fraction or allocated volume per field and stream.
+   * Decide database/lake location:
+     * Company data platform (e.g., SQL DW, Synapse, Snowflake, or data lake).
+
+---
+
+## Phase 3 – Data engineering pipeline
+
+8. **Raw data ingestion**
+   * Build **repeatable ETL/ELT**:
+     * Extract:
+       * Allocation results (daily Excel/CSV exports or EC queries).
+       * Historian data (rates, P/T, statuses) via existing APIs/connectors.
+     * Land data into a **raw zone** (e.g., daily partitions by date).
+   * Use an orchestrator (e.g., Azure Data Factory, Airflow, or company standard) to:
+     * Run ingestion as **daily scheduled jobs**.
+     * Log run status and failures.
+
+9. **Standardization & cleaning**
+   * Normalize timestamp and time zone; aggregate to **daily** if needed.
+   * Standardize **units**:
+     * MMSCFD, MMBTU, BBL/day – no mixing of units in modeling layer.
+   * Handle missing data:
+     * Drop or impute short outages; flag known abnormal days (startups, trips).
+     * Ensure **component analyses** sum to 1; drop/fix days failing validation.
+
+10. **Create modeling tables**
+    * For each historical day:
+      * Compute **input features** (see next section).
+      * Compute **target labels** from allocation outputs:
+        * E.g., for stream S on day D:
+          ```text
+          y_Alen = Alen_allocated_MMBTU(S, D) / Total_MMBTU(S, D)
+          y_Alba = 1 − y_Alen
+          ```
+      * Store in a **feature+label table** for ML (train/val/test splits by time).
+
+11. **Implement data quality checks**
+    * Before writing to modeling tables, validate:
+      * No negative volumes / energies.
+      * Fractions within [0, 1], sums at or near 1.
+      * Reasonable ranges for GCV, rates, etc.
+    * Capture failures in a **DQ dashboard** so allocation/PE teams can review.
+
+---
+
+## Phase 4 – Feature engineering
+
+12. **Core operational features**
+    For each day and field:
+
+    * **Inlet features**
+      * Inlet MMSCFD, MMBTU, GCV, component fractions (C1, C2, C3, …).
+      * Ratios between fields, e.g.:
+        * `Alen_inlet_MMBTU / (Alen + Alba)_inlet_MMBTU`.
+    * **Shrinking / liquid potential**
+      * Historical or calculated **shrinkage fraction**:
+        ```text
+        shrinkage_frac = shrinkage_MMBTU / inlet_MMBTU
+        ```
+      * Expected recovery factors (from the factors sheet) as inputs or constants.
+    * **Plant operating mode**
+      * Binary or categorical flags:
+        * Compressor/trains on/off.
+        * Propane/butane flare in service.
+        * Special operating modes (e.g., power plant supply priority).
+    * **Flares & fuel**
+      * Historical average **fuel & flare as % of inlet energy** by field.
+      * For dynamic prediction, include preceding days’ flare/fuel percentages.
+
+13. **Time‑series and lag features**
+    * Include rolling statistics:
+      * 3‑day / 7‑day moving averages of inlet, shrinkage, flares, sales.
+      * Day‑over‑day changes.
+    * This captures **gradual trends** and smoothing in operations.
+
+14. **Stream‑specific context**
+    * For a model that predicts **per stream**, include:
+      * Stream type (fuel, flare, export, LNG, LPG).
+      * Downstream facility state (e.g., EGLNG capacity factor, LPG storage level if available).
+      * Historical allocation behaviour for that stream (e.g., long‑term average split).
+
+15. **Physical constraints as engineered features**
+    * Compute **total available energy** per field after shrinkage & flares.
+    * Use these as features and later as **sanity checks** for predictions:
+      ```text
+      available_MMBTU_Alen = inlet_MMBTU_Alen − shrinkage_MMBTU_Alen − flare_MMBTU_Alen
+      ```
+    * Helps model learn how much energy each field can realistically contribute to shared streams.
+
+---
+
+## Phase 5 – Model design & training
+
+16. **Modeling strategy**
+
+    **Option A – Direct allocation fraction model (recommended start)**
+
+    * For each **shared stream** (e.g., Gas to EGLNG, shared flares, shared fuel headers):
+      * Train a **supervised regression model** that maps:
+        * Features (steps 12–15) 
+        * → **Allocation fraction** per field.
+      * Example models:
+        * Gradient Boosted Trees (XGBoost/LightGBM/CatBoost).
+        * Random Forests as a simpler baseline.
+      * Advantages:
+        * Handles non‑linear relationships.
+        * Provides feature importance for interpretability.
+        * Works well with tabular operations data.
+
+    **Option B – Multi‑output model**
+
+    * Train a single model that outputs **all field fractions for all shared streams** simultaneously.
+    * Use multi‑output regression or a small neural network.
+    * More compact but requires more data; good for a second iteration.
+
+    **Option C – Hybrid with physics engine**
+
+    * Use ML to **forecast drivers** (e.g., inlet, compositions, recovery factors), then:
+      * Run the existing **Excel/EC allocation logic** as a deterministic post‑processor.
+    * This gives high physical fidelity but more integration work.
+
+17. **Loss functions & constraints**
+
+    * Standard regression loss:
+      * MSE / MAE on fractions.
+    * Add post‑processing constraints:
+      * Clip predictions to [0, 1].
+      * Renormalize across fields:
+        ```text
+        y_Alen' = max(0, min(1, y_Alen_raw))
+        y_Alba' = 1 − y_Alen'
+        ```
+      * Or for >2 fields, normalize:
+        ```text
+        y_i' = max(ε, y_i_raw)
+        y_i_norm = y_i' / Σ_j y_j'
+        ```
+
+18. **Train / validation / test split**
+
+    * Use **time‑based split** to avoid leakage:
+      * Train: earliest 70% of history.
+      * Validation: next 15%.
+      * Test: most recent 15%.
+    * If there are plant configuration changes, split on **change dates** to ensure robust testing.
+
+19. **Model evaluation**
+
+    * Per stream and overall:
+      * MAPE on **allocated MMSCF/BBL** per field and stream.
+      * Error on **allocation fraction** (absolute difference).
+      * Check **energy conservation**: recompute predicted allocated MMBTU and compare to totals.
+    * Compare to simple baselines:
+      * Long‑term average fraction per stream.
+      * Last‑month fraction per stream.
+
+20. **Explainability**
+
+    * For tree‑based models, use:
+      * Feature importance / SHAP values to show key drivers:
+        * e.g., inlet MMBTU ratio, recovery factors, plant state flags.
+    * Package this into the agent so users can ask:
+      * _“Why did the model predict 45% Alen for Gas to EGLNG?”_
+      * And receive a ranked list of important inputs.
+
+---
+
+## Phase 6 – Agent & API design
+
+21. **Model serving API**
+
+    * Wrap trained model(s) in a small **REST API** (e.g., FastAPI/Flask):
+      * Endpoint: `/predict_allocation`
+      * Request body:
+        ```json
+        {
+          "date": "2026-02-01",
+          "features": {
+            "alen_inlet_mmbtu": ...,
+            "alba_inlet_mmbtu": ...,
+            "alen_gcv": ...,
+            "alba_gcv": ...,
+            "plant_mode": "...",
+            "lp_flare_status": 1,
+            "estimated_eglng_total_mmscf": ...,
+            ...
+          }
+        }
+        ```
+      * Response:
+        ```json
+        {
+          "stream_predictions": {
+            "Gas to EGLNG": {
+              "Alen_fraction": 0.46,
+              "Alba_fraction": 0.54,
+              "Alen_mmscf": ...,
+              "Alba_mmscf": ...,
+              "uncertainty": { "p10": ..., "p90": ... }
+            },
+            "Total Fuel Gas": { ... },
+            "LNG": { ... }
+          }
+        }
+        ```
+
+22. **Scenario engine**
+
+    * Build a simple **Python or notebook utility** that:
+      * Takes **planned inlet & plant configs** for a period (e.g., monthly forecast).
+      * Calls the prediction API for each day.
+      * Aggregates predicted allocations to monthly totals.
+    * This becomes the engine behind planning scenarios like:
+      * _“What if Alba shuts in one train?”_
+      * _“What if Alen inlet increases by 20%?”_
+
+23. **Conversational agent integration**
+
+    * Create a chat‑style **agent (e.g., via Glean or internal AI platform)** that:
+      * Accepts natural‑language questions.
+      * Converts them to:
+        * Feature queries (pull historical/forecast drivers).
+        * Calls to the `/predict_allocation` API.
+      * Returns:
+        * Predicted allocations.
+        * Brief explanations and key drivers.
+    * Example interaction:
+      * User: _“Forecast Alen vs Alba allocation to EGLNG for next month using latest planning inlets.”_
+      * Agent:
+        * Reads planning data from the data warehouse.
+        * Calls the prediction API per day.
+        * Responds with a table + comments on trends.
+
+---
+
+## Phase 7 – MLOps & lifecycle management
+
+24. **Model registry & versioning**
+
+    * Use a **model registry** (e.g., MLflow, Azure ML, internal tool) to:
+      * Track experiments, hyperparameters, metrics.
+      * Register approved models with version tags (`allocation_v1`, `allocation_v2`).
+      * Support rollback if a new model under‑performs.
+
+25. **Deployment pipeline**
+
+    * CI/CD:
+      * On model change:
+        * Run unit tests + offline evaluation.
+        * Deploy to **staging** API.
+        * Run backtests vs live allocation on a shadow dataset.
+      * Promote to **production** if thresholds are met.
+
+26. **Monitoring & drift detection**
+
+    * Online metrics:
+      * Compare **predicted** vs **actual** allocation daily.
+      * Track:
+        * MAPE per stream.
+        * Calibration (are distributions well predicted?).
+    * Data drift:
+      * Monitor feature distributions (inlet rates, compositions, GCVs).
+      * Alert when new regime appears (e.g., new gas source, major PVT change).
+
+27. **Scheduled retraining**
+
+    * Establish a **retraining cadence**:
+      * e.g., quarterly or when drift/exceeding error thresholds.
+    * Retraining pipeline:
+      * Ingest new months of data.
+      * Rebuild feature table.
+      * Train candidate models.
+      * Run standard evaluation & approval process.
+
+---
+
+## Phase 8 – Governance, validation & adoption
+
+28. **SME review and sign‑off**
+
+    * Involve **allocation engineers / PVT SMEs** at each major step:
+      * Reviewing feature set and constraints.
+      * Inspecting backtests on **critical periods** (plant upsets, major changes).
+      * Confirming that model behaviour is physically/contractually acceptable.
+
+29. **Parallel run**
+
+    * Run the agent **in parallel** with current allocation process for a period (e.g., 3–6 months):
+      * Compare predicted allocations vs actuals daily.
+      * Document cases where the model deviates and understand reasons:
+        * New configuration not seen in training.
+        * Unexpected facility issues.
+    * Use insights to:
+      * Adjust features.
+      * Improve data quality.
+      * Decide on safe usage modes (forecasting vs official accounting).
+
+30. **Usage guidelines**
+
+    * Document **what the agent is and is not**:
+      * **Is**: a **forecast / scenario tool** that predicts allocation outcomes given expected operating conditions.
+      * **Is not (initially)**: a replacement for official commercial/fiscal allocation.
+    * Provide example workflows for:
+      * Daily/weekly production meetings.
+      * Long‑term planning / economics (using expected future allocations).
+      * Sensitivity studies (what‑if scenarios on inlet changes or plant modes).
+
+---
+
+## Phase 9 – Incremental enhancements
+
+31. **Uncertainty quantification**
+
+    * Add probabilistic modelling:
+      * Ensemble models or quantile regression to estimate p10/p50/p90 allocations.
+    * Useful for planning and risk analysis (e.g., range of Alen vs Alba volumes).
+
+32. **Physics‑informed or constrained models**
+
+    * Encode more of the **mass/energy balance** directly into the model:
+      * Custom loss that penalizes violations of:
+        ```text
+        inlet_MMBTU_field
+          ≈ shrinkage + flare + fuel + sales + LNG + LPG (per field)
+        ```
+    * Or keep a simplified deterministic engine to “correct” ML outputs to satisfy balances.
+
+33. **Well‑level allocation extension**
+
+    * Once field‑level allocation predictions are mature:
+      * Extend down to **well‑level** by combining:
+        * Field‑level predicted allocation.
+        * Well allocation factors / gains (from EC or CRM models).
+
+---
+
+This plan takes you from **problem framing**, through **data engineering and modelling**, into a **production‑ready agent** with monitoring, domain validation, and a conversational interface for engineers to explore future allocation scenarios in a controlled, auditable way.
